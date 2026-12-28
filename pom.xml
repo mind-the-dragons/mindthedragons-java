@@ -18,6 +18,15 @@
     </license>
   </licenses>
 
+  <developers>
+    <developer>
+      <name>Mind the Dragons</name>
+      <email>packages@mindthedragons.com</email>
+      <organization>Mind the Dragons</organization>
+      <organizationUrl>https://mindthedragons.com</organizationUrl>
+    </developer>
+  </developers>
+
   <scm>
     <url>https://github.com/mind-the-dragons/mindthedragons-java</url>
     <connection>scm:git:https://github.com/mind-the-dragons/mindthedragons-java.git</connection>
@@ -84,4 +93,41 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- "mvn package -Prelease" also makes the two files with the source code and the documentation that Maven Central asks for. -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.4.0</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

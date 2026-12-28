@@ -14,15 +14,7 @@ It is written in Java and works with every language on the JVM.
 
 One package, `com.mindthedragons:mindthedragons`, for Java 17 or later.
 
-Until the package is on Maven Central, build it once from a copy of this repository. That puts it where Maven and Gradle (`mavenLocal()`) find it on your computer:
-
-```sh
-git clone https://github.com/mind-the-dragons/mindthedragons-java
-cd mindthedragons-java
-mvn install -DskipTests
-```
-
-Then add it to your project. With Maven:
+With Maven:
 
 ```xml
 <dependency>
@@ -35,7 +27,7 @@ Then add it to your project. With Maven:
 With Gradle:
 
 ```groovy
-repositories { mavenLocal() }
+repositories { mavenCentral() }
 dependencies { implementation "com.mindthedragons:mindthedragons:0.1.0" }
 ```
 
