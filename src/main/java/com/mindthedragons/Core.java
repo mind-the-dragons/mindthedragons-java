@@ -12,7 +12,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class Core {
@@ -58,7 +58,10 @@ final class Core {
         synchronized (TRACKED) {
             String id = options.endpoint + "\n" + options.key;
             Recorder known = TRACKED.get(id);
-            if (known != null) return known;
+            if (known != null) {
+                known.restrict(options.neverSendValues, options.neverSendRealIds, options.neverSendAddress);
+                return known;
+            }
             RecorderOptions settings = new RecorderOptions().key(options.key).endpoint(options.endpoint).idSecret(options.idSecret)
                 .neverSendValues(options.neverSendValues).neverSendRealIds(options.neverSendRealIds).neverSendAddress(options.neverSendAddress)
                 .timeout(options.timeout).httpClient(options.httpClient);
@@ -75,7 +78,7 @@ final class Core {
      */
     void hear() {
         try {
-            if (switches && recorder.refreshIsDue()) Work.later(recorder::refresh);
+            if (switches && recorder.refreshIsDue()) Work.later(0, recorder::refresh);
         } catch (RuntimeException problem) {
             // Never the server's problem.
         }
@@ -135,43 +138,92 @@ final class Core {
         private Work() {
         }
 
-        // At most this many pieces of work wait. Past that, new ones are dropped.
+        // At most this many pieces of work wait, and they keep at most this many bytes of requests
+        // and answers. Past that, new ones are dropped.
         private static final int MAX_WAITING = 2000;
+        static final long MAX_WAITING_BYTES = 32L * 1024 * 1024;
 
-        private static final BlockingQueue<Runnable> WAITING = new ArrayBlockingQueue<>(MAX_WAITING);
-        private static final AtomicBoolean STARTED = new AtomicBoolean();
-        private static final AtomicBoolean AT_EXIT = new AtomicBoolean();
+        private static final class Job {
+            final int size;
+            final Runnable run;
 
-        /** Hands a piece of work over. Fast, and never blocks: when too much waits, the work is dropped. */
-        static void later(Runnable job) {
-            try {
-                if (STARTED.compareAndSet(false, true)) {
-                    Thread thread = new Thread(() -> {
-                        while (true) {
+            Job(int size, Runnable run) {
+                this.size = size;
+                this.run = run;
+            }
+        }
+
+        private static final BlockingQueue<Job> WAITING = new ArrayBlockingQueue<>(MAX_WAITING);
+        private static final AtomicLong WAITING_BYTES = new AtomicLong();
+        private static volatile Thread worker;
+        private static Thread atExit;
+
+        private static void start() {
+            if (worker != null) return;
+            synchronized (Work.class) {
+                if (worker != null) return;
+                Thread thread = new Thread(() -> {
+                    while (Thread.currentThread() == worker) {
+                        try {
+                            Job job = WAITING.take();
                             try {
-                                WAITING.take().run();
-                            } catch (InterruptedException stopped) {
-                                return;
-                            } catch (Throwable problem) {
-                                // A problem in our code must never reach the customer's server.
+                                job.run.run();
+                            } finally {
+                                WAITING_BYTES.addAndGet(-job.size);
                             }
+                        } catch (InterruptedException stopped) {
+                            // The loop says whether there is more to do.
+                        } catch (Throwable problem) {
+                            // A problem in our code must never reach the customer's server.
                         }
-                    }, "mindthedragons");
-                    thread.setDaemon(true);
-                    thread.start();
-                }
-                WAITING.offer(job);
+                    }
+                }, "mindthedragons");
+                thread.setDaemon(true);
+                worker = thread;
+                thread.start();
+            }
+            flushAtExit();
+        }
+
+        /**
+         * Hands a piece of work over, with the number of bytes it keeps. Fast, and never blocks: when
+         * too much waits, the work is dropped. It says whether the work was taken.
+         */
+        static boolean later(int size, Runnable job) {
+            try {
+                start();
+                if (WAITING_BYTES.addAndGet(size) <= MAX_WAITING_BYTES && WAITING.offer(new Job(size, job))) return true;
+                WAITING_BYTES.addAndGet(-size);
             } catch (Throwable problem) {
                 // Never the server's problem.
             }
+            return false;
+        }
+
+        /** Ends the Hatchling's own threads, for a web app that is taken down. They start again when there is work. */
+        static void stop() {
+            synchronized (Work.class) {
+                Thread running = worker;
+                worker = null;
+                if (running != null) running.interrupt();
+                try {
+                    if (atExit != null) Runtime.getRuntime().removeShutdownHook(atExit);
+                } catch (IllegalStateException ending) {
+                    // The program is ending already.
+                }
+                atExit = null;
+            }
+            for (Recorder recorder : Recorder.everyone()) recorder.stop();
         }
 
         /** Waits until the work that waits now is done, or the time is up. */
         static void drain(Duration within) {
             try {
                 CountDownLatch done = new CountDownLatch(1);
-                later(done::countDown);
-                done.await(within.toMillis(), TimeUnit.MILLISECONDS);
+                long until = System.nanoTime() + within.toNanos();
+                start();
+                if (!WAITING.offer(new Job(0, done::countDown), within.toNanos(), TimeUnit.NANOSECONDS)) return;
+                done.await(until - System.nanoTime(), TimeUnit.NANOSECONDS);
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             }
@@ -183,8 +235,11 @@ final class Core {
          */
         static void flushAtExit() {
             try {
-                if (!AT_EXIT.compareAndSet(false, true)) return;
-                Runtime.getRuntime().addShutdownHook(new Thread(() -> MindTheDragons.flush(Duration.ofSeconds(2)), "mindthedragons-exit"));
+                synchronized (Work.class) {
+                    if (atExit != null) return;
+                    atExit = new Thread(() -> MindTheDragons.flush(Duration.ofSeconds(2)), "mindthedragons-exit");
+                    Runtime.getRuntime().addShutdownHook(atExit);
+                }
             } catch (Throwable problem) {
                 // Never the server's problem.
             }

@@ -324,7 +324,7 @@ final class Observe {
     // pattern, and the limits on numbers, text length and list length. A rule it does not know is
     // skipped, so it never reports a problem it is not sure about. It returns names and reasons,
     // never values.
-    private static List<InvalidInput> checkArguments(Object inputSchema, Object arguments) {
+    static List<InvalidInput> checkArguments(Object inputSchema, Object arguments) {
         List<InvalidInput> problems = new ArrayList<>();
         Map<String, Object> schema = Json.object(inputSchema);
         if (schema == null) return problems;

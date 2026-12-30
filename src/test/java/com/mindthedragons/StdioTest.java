@@ -114,4 +114,67 @@ class StdioTest {
             assertSame(toApp, same.output());
         }
     }
+
+    @Test
+    void aServerThatAsksFirstWhetherThereIsAnythingToReadHearsOfALine() throws Exception {
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            PipedOutputStream app = new PipedOutputStream();
+            java.io.InputStream input = MindTheDragons.trackStdio(new PipedInputStream(app, 1 << 16), new ByteArrayOutputStream(), sink.options()).input();
+            assertEquals(0, input.available());
+            // Half a line cannot be read yet. Two lines can, one after the other.
+            app.write("{\"a\":".getBytes(StandardCharsets.UTF_8));
+            assertEquals(0, input.available());
+            app.write("1}\n{}\nrest".getBytes(StandardCharsets.UTF_8));
+            assertEquals(8, input.available());
+            assertEquals("{\"a\":1}\n", new String(input.readNBytes(8), StandardCharsets.UTF_8));
+            assertEquals(3, input.available());
+            assertEquals("{}\n", new String(input.readNBytes(3), StandardCharsets.UTF_8));
+            assertEquals(0, input.available());
+            app.close();
+            assertEquals("rest", new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void systemOutWritesLettersTheWayItDidBefore() throws Exception {
+        java.io.InputStream in = System.in;
+        java.io.PrintStream out = System.out;
+        ByteArrayOutputStream toApp = new ByteArrayOutputStream();
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            // Before Java 18 a stream does not say how it writes letters. Then the setting for System.out counts.
+            boolean says = Runtime.version().feature() >= 18;
+            java.nio.charset.Charset charset = says ? StandardCharsets.ISO_8859_1 : java.nio.charset.Charset.forName(System.getProperty("sun.stdout.encoding", java.nio.charset.Charset.defaultCharset().name()));
+            System.setOut(new java.io.PrintStream(toApp, true, charset));
+            MindTheDragons.trackStdio(sink.options());
+            System.out.print("\u00e9\n");
+            assertArrayEquals("\u00e9\n".getBytes(charset), toApp.toByteArray());
+        } finally {
+            System.setIn(in);
+            System.setOut(out);
+        }
+    }
+
+    @Test
+    void whatWaitsIsLimitedInBytes() throws Exception {
+        java.util.concurrent.CountDownLatch busy = new java.util.concurrent.CountDownLatch(1);
+        int large = (int) (Core.Work.MAX_WAITING_BYTES / 2);
+        try {
+            assertTrue(Core.Work.later(0, () -> {
+                try {
+                    busy.await();
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertTrue(Core.Work.later(large, () -> { }));
+            assertTrue(Core.Work.later(large - 1000, () -> { }));
+            // The newest one is dropped, and a small one still fits.
+            assertEquals(false, Core.Work.later(2000, () -> { }));
+            assertTrue(Core.Work.later(10, () -> { }));
+        } finally {
+            busy.countDown();
+        }
+        Core.Work.drain(java.time.Duration.ofSeconds(5));
+        assertTrue(Core.Work.later(large, () -> { }));
+    }
 }

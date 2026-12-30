@@ -20,10 +20,12 @@
 
 package com.mindthedragons;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,7 +50,10 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
@@ -208,10 +213,10 @@ public final class Recorder {
     private final String settingsAddress;
     private final Duration timeout;
     private final HttpClient givenClient;
-    private HttpClient client;
-    private final boolean noValues;
-    private final boolean noRealIds;
-    private final boolean noAddress;
+    private volatile HttpClient client;
+    private volatile boolean noValues;
+    private volatile boolean noRealIds;
+    private volatile boolean noAddress;
     private final byte[] idSecret;
     private final Supplier<Instant> now;
     private final boolean auto;
@@ -247,7 +252,7 @@ public final class Recorder {
 
     private final Object sending = new Object();
     private final BlockingQueue<Boolean> wake = new ArrayBlockingQueue<>(1);
-    private final AtomicBoolean started = new AtomicBoolean();
+    private volatile Thread sender;
 
     private static final List<Recorder> ALL = new ArrayList<>();
 
@@ -275,6 +280,18 @@ public final class Recorder {
         }
         synchronized (ALL) {
             ALL.add(this);
+        }
+    }
+
+    /** Two servers can share one recorder. What either of them never wants sent is never sent for both. */
+    void restrict(boolean values, boolean ids, boolean where) {
+        synchronized (lock) {
+            if (values) noValues = true;
+            if (ids) noRealIds = true;
+            if (where) {
+                noAddress = true;
+                reachedAt = "";
+            }
         }
     }
 
@@ -713,7 +730,7 @@ public final class Recorder {
     // through the filter for secrets.
     private List<Map<String, Object>> valuesOf(Queued item) {
         List<Map<String, Object>> out = new ArrayList<>();
-        if (item.given == null || item.given.isEmpty() || !settingsAreFresh()) return out;
+        if (noValues || item.given == null || item.given.isEmpty() || !settingsAreFresh()) return out;
         Map<String, String> modes = turnedOn.get(item.facts.tool);
         if (modes == null || modes.isEmpty()) return out;
         for (String name : item.givenOrder) {
@@ -899,13 +916,60 @@ public final class Recorder {
     private HttpClient client() {
         if (givenClient != null) return givenClient;
         synchronized (sending) {
-            if (client == null) client = HttpClient.newBuilder().connectTimeout(timeout).build();
-            return client;
+            HttpClient ours = client;
+            if (ours == null) client = ours = HttpClient.newBuilder().connectTimeout(timeout).build();
+            return ours;
         }
     }
 
-    // Sends one request. Null when the service could not be reached.
+    // The service's answer as it arrives. It is a few lines. One that is large is not used, and what
+    // is left of it is not waited for.
+    private static final class Small implements HttpResponse.BodySubscriber<byte[]> {
+        private final CompletableFuture<byte[]> whole = new CompletableFuture<>();
+        private final ByteArrayOutputStream text = new ByteArrayOutputStream();
+        private Flow.Subscription from;
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return whole;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            from = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> pieces) {
+            for (ByteBuffer piece : pieces) {
+                if (whole.isDone()) return;
+                if (text.size() + piece.remaining() > MAX_ANSWER_BYTES) {
+                    from.cancel();
+                    whole.complete(null);
+                    return;
+                }
+                byte[] some = new byte[piece.remaining()];
+                piece.get(some);
+                text.write(some, 0, some.length);
+            }
+        }
+
+        @Override
+        public void onError(Throwable problem) {
+            whole.completeExceptionally(problem);
+        }
+
+        @Override
+        public void onComplete() {
+            whole.complete(text.toByteArray());
+        }
+    }
+
+    // Sends one request. Null when the service could not be reached, or when its whole answer was
+    // not there in time.
     private Answered send(String method, String to, byte[] body, Duration within) {
+        CompletableFuture<HttpResponse<byte[]>> under = null;
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(to)).timeout(within)
                 .header("Authorization", "Bearer " + key)
@@ -921,19 +985,17 @@ public final class Recorder {
                 if (!reached.isEmpty()) request.header("X-MTD-Address", reached);
                 request.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
             }
-            HttpResponse<java.io.InputStream> response = client().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-            Map<String, Object> answer = null;
-            // The answer is a few lines. One that is large is not used.
-            try (java.io.InputStream in = response.body()) {
-                byte[] text = in.readNBytes(MAX_ANSWER_BYTES + 1);
-                if (text.length <= MAX_ANSWER_BYTES) answer = Json.object(Json.read(text));
-            }
-            return new Answered(response.statusCode(), answer);
+            under = client().sendAsync(request.build(), head -> new Small());
+            HttpResponse<byte[]> response = under.get(within.toNanos(), TimeUnit.NANOSECONDS);
+            byte[] text = response.body();
+            return new Answered(response.statusCode(), text == null ? null : Json.object(Json.read(text)));
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception | StackOverflowError problem) {
             return null;
+        } finally {
+            if (under != null && !under.isDone()) under.cancel(true);
         }
     }
 
@@ -1009,26 +1071,41 @@ public final class Recorder {
     /** Has the list sent on the recorder's own thread. Fast, and never blocks. */
     void sendSoon() {
         try {
-            if (started.compareAndSet(false, true)) {
-                Thread thread = new Thread(() -> {
-                    while (true) {
-                        try {
-                            wake.take();
-                            flush();
-                        } catch (InterruptedException stopped) {
-                            return;
-                        } catch (Throwable problem) {
-                            // Never the server's problem.
+            synchronized (wake) {
+                if (sender == null) {
+                    Thread thread = new Thread(() -> {
+                        while (Thread.currentThread() == sender) {
+                            try {
+                                wake.take();
+                                flush();
+                            } catch (InterruptedException stopped) {
+                                // The loop says whether there is more to do.
+                            } catch (Throwable problem) {
+                                // Never the server's problem.
+                            }
                         }
-                    }
-                }, "mindthedragons-send");
-                thread.setDaemon(true);
-                thread.start();
+                    }, "mindthedragons-send");
+                    thread.setDaemon(true);
+                    sender = thread;
+                    thread.start();
+                    if (auto) Core.Work.flushAtExit();
+                }
             }
             wake.offer(Boolean.TRUE);
         } catch (Throwable problem) {
             // Never the server's problem.
         }
+    }
+
+    /** Ends the recorder's own thread. It starts again when there is something to send. */
+    void stop() {
+        synchronized (wake) {
+            Thread running = sender;
+            sender = null;
+            if (running != null) running.interrupt();
+        }
+        // Its client has a thread too, which ends once nothing uses the client any more.
+        client = null;
     }
 
     /**
@@ -1094,7 +1171,7 @@ public final class Recorder {
         List<Outgoing> out = new ArrayList<>();
         List<Map<String, Object>> names;
         synchronized (lock) {
-            boolean fresh = settingsAreFresh();
+            boolean fresh = settingsAreFresh() && !noValues;
             boolean withIntent = intentOn && fresh;
             boolean withModel = modelOn && fresh;
             boolean withLike = likeOn && fresh;

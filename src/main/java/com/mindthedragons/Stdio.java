@@ -94,7 +94,7 @@ final class Stdio {
                 }
                 byte[] kept = text;
                 Switches.Asked about = noted;
-                Core.Work.later(() -> sawRequest(kept, about, started));
+                Core.Work.later(kept.length, () -> sawRequest(kept, about, started));
                 return out;
             } catch (RuntimeException | StackOverflowError problem) {
                 return line;
@@ -150,7 +150,7 @@ final class Stdio {
                         }
                     }
                 }
-                Core.Work.later(() -> sawAnswer(kept, finished));
+                Core.Work.later(kept.length, () -> sawAnswer(kept, finished));
                 return out;
             } catch (RuntimeException | StackOverflowError problem) {
                 return line;
@@ -203,36 +203,42 @@ final class Stdio {
             this.from = from;
         }
 
+        // Fills "ready" with the next line, when all of it was read already.
+        private boolean line() {
+            int start = chunkAt;
+            while (chunkAt < chunkEnd && chunk[chunkAt] != '\n') chunkAt++;
+            boolean whole = chunkAt < chunkEnd;
+            if (whole) chunkAt++;
+            line.write(chunk, start, chunkAt - start);
+            if (whole) hand();
+            return whole;
+        }
+
+        private void hand() {
+            ready = session.took(line.toByteArray());
+            readyAt = 0;
+            line.reset();
+        }
+
         // Fills "ready" with the next line. False at the end of the input.
         private boolean next() throws IOException {
-            while (true) {
-                while (chunkAt < chunkEnd) {
-                    int start = chunkAt;
-                    while (chunkAt < chunkEnd && chunk[chunkAt] != '\n') chunkAt++;
-                    boolean whole = chunkAt < chunkEnd;
-                    if (whole) chunkAt++;
-                    line.write(chunk, start, chunkAt - start);
-                    if (whole) {
-                        ready = session.took(line.toByteArray());
-                        readyAt = 0;
-                        line.reset();
-                        return true;
-                    }
-                }
+            while (!line()) {
                 // What has arrived of a line is handed on only when the line is complete, or the input ends.
-                if (ended) return false;
-                int count = from.read(chunk, 0, chunk.length);
-                if (count < 0) {
-                    ended = true;
-                    if (line.size() == 0) return false;
-                    ready = session.took(line.toByteArray());
-                    readyAt = 0;
-                    line.reset();
-                    return true;
-                }
-                chunkAt = 0;
-                chunkEnd = count;
+                if (!ended && more()) continue;
+                if (line.size() == 0) return false;
+                hand();
+                return true;
             }
+            return true;
+        }
+
+        // Reads what comes next. False at the end of the input.
+        private boolean more() throws IOException {
+            int count = from.read(chunk, 0, chunk.length);
+            chunkAt = 0;
+            chunkEnd = Math.max(count, 0);
+            ended = count < 0;
+            return !ended;
         }
 
         @Override
@@ -253,8 +259,9 @@ final class Stdio {
 
         @Override
         public synchronized int available() throws IOException {
-            int have = ready.length - readyAt;
-            return have > 0 ? have : 0;
+            // A server may ask first whether there is anything to read. A line that has arrived counts.
+            while (readyAt >= ready.length && !line()) if (ended || from.available() <= 0 || !more()) return 0;
+            return ready.length - readyAt;
         }
 
         @Override

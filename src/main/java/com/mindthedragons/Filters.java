@@ -52,9 +52,10 @@ final class Filters {
     // The edge of a word, where a word is a run of plain letters, digits and "_".
     private static final String B = "(?:(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<=[A-Za-z0-9_])(?![A-Za-z0-9_]))";
 
-    // In Java "(?i)" on its own only touches plain letters, which is what every pattern here wants.
+    // In Java "(?i)" on its own only touches plain letters. In the other languages it also covers
+    // the few other signs that count as the same letter, and here it does the same.
     private static Pattern rx(String pattern) {
-        return Pattern.compile(pattern);
+        return Pattern.compile(pattern, Pattern.UNICODE_CASE);
     }
 
     private static final Pattern CAMEL_EDGE = rx("([a-z0-9])([A-Z])");
@@ -295,7 +296,24 @@ final class Filters {
         return result.toString();
     }
 
-    // Reads full-width letters and digits as the ordinary ones, and every kind of space as a plain space.
+    // Writes signs the way they are read, before the rules look at a text: signs that nobody sees
+    // are left out, full-width letters and digits and the digits of Arabic become the ordinary
+    // ones, and every kind of dash becomes "-".
+    private static String plainSigns(String text, boolean spaces) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int at = 0; at < text.length(); at++) {
+            char sign = text.charAt(at);
+            if (sign == 0xAD || sign == 0x200B || sign == 0x2060 || sign == 0xFEFF) continue;
+            if (sign >= 0xFF01 && sign <= 0xFF5E) out.append((char) (sign - 0xFEE0));
+            else if (sign >= 0x0660 && sign <= 0x0669) out.append((char) (sign - 0x0660 + '0'));
+            else if (sign >= 0x06F0 && sign <= 0x06F9) out.append((char) (sign - 0x06F0 + '0'));
+            else if ((sign >= 0x2010 && sign <= 0x2015) || sign == 0x2212) out.append('-');
+            else out.append(spaces && spaceLike(sign) ? ' ' : sign);
+        }
+        return out.toString();
+    }
+
+    // The same for the name of a model: full-width signs and dashes, or every kind of space.
     private static String plain(String text, boolean spaces, boolean dashes) {
         char[] signs = text.toCharArray();
         for (int at = 0; at < signs.length; at++) {
@@ -322,7 +340,7 @@ final class Filters {
      */
     static String safeValue(String name, String value) {
         if (privateName(name) || !isWhole(value)) return "";
-        String text = trimSpaces(MANY_SPACES.matcher(plain(cutCharacters(value, MAX_LOOKED_AT), true, false)).replaceAll(" "));
+        String text = trimSpaces(MANY_SPACES.matcher(plainSigns(cutCharacters(value, MAX_LOOKED_AT), true)).replaceAll(" "));
         if (text.isEmpty()) return "";
         if (ADDRESS_WITH_PASSWORD.matcher(text).find()) return "";
         // Every link is cut down to what cannot hold a secret. The rules below see only what is left of it.
@@ -336,6 +354,7 @@ final class Filters {
         // What passed the rules above can still be a sign-in made of plain letters. The word after
         // "Basic" or "Bearer" is left out unless it is an ordinary word, and so is a word given with "=".
         text = replace(GIVEN_SECRET, withoutSignIn(text), found -> found.group(1) + "=" + LEFT_OUT);
+        text = BANK_ACCOUNT.matcher(text).replaceAll("[number]");
         text = SOCIAL_SEC.matcher(EMAIL_IN_TEXT.matcher(text).replaceAll("[email]")).replaceAll("[number]");
         StringBuilder result = new StringBuilder();
         int last = 0;
@@ -386,8 +405,8 @@ final class Filters {
      */
     static String safeReason(String reason) {
         if (!isWhole(reason)) return "";
-        String text = DIRECTION_MARKS.matcher(plain(cutCharacters(reason, MAX_LOOKED_AT), false, false)).replaceAll("");
-        text = trimSpaces(MANY_SPACES.matcher(plain(text, true, false)).replaceAll(" "));
+        String text = DIRECTION_MARKS.matcher(plainSigns(cutCharacters(reason, MAX_LOOKED_AT), false)).replaceAll("");
+        text = trimSpaces(MANY_SPACES.matcher(plainSigns(text, true)).replaceAll(" "));
         Matcher named = NAMED_SECRET.matcher(text);
         while (named.find()) if (hasDigitAndLength(named.group(1))) return "";
         text = BANK_ACCOUNT.matcher(replace(LINK_WITH_PATH, text, found -> found.group(1) + "/" + LEFT_OUT)).replaceAll("[number]");

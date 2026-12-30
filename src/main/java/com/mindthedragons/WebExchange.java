@@ -39,6 +39,9 @@ final class WebExchange {
         boolean hasLength();
 
         void length(long length);
+
+        /** Takes back the length the server gave. It says whether the answer now has none. */
+        boolean dropLength();
     }
 
     /** What is kept of the request itself: a few plain texts, read before the server runs. */
@@ -73,6 +76,8 @@ final class WebExchange {
     private String session = "";
     private final ByteArrayOutputStream answered = new ByteArrayOutputStream();
     private boolean answeredFull;
+    // The server packed the answer (gzip, for example). Its bytes are passed on and not looked at.
+    private boolean packed;
     private boolean recorded;
     private boolean identified;
     private Identity identity;
@@ -84,7 +89,23 @@ final class WebExchange {
     private boolean holding;
     private boolean begun;
     private boolean eager;
-    private ByteArrayOutputStream held = new ByteArrayOutputStream();
+    private Held held = new Held();
+    // How much of what is held was already searched for the end of an event.
+    private int searched;
+
+    // What is held of an answer. It can be looked at without a copy.
+    private static final class Held extends ByteArrayOutputStream {
+        byte[] bytes() {
+            return buf;
+        }
+
+        // The last sign that is not a space or a line end. 0 when there is none.
+        byte lastSign() {
+            int end = count;
+            while (end > 0 && (buf[end - 1] == ' ' || buf[end - 1] == '\n' || buf[end - 1] == '\r' || buf[end - 1] == '\t')) end--;
+            return end == 0 ? 0 : buf[end - 1];
+        }
+    }
 
     WebExchange(Core core, RequestSeen request, Sink sink, Supplier<Identity> whoIs) {
         this.core = core;
@@ -166,14 +187,18 @@ final class WebExchange {
         begun = true;
         int code = 200;
         boolean events = false;
+        boolean closed = false;
         String type = "";
         try {
+            String encoding = sink.contentEncoding() == null ? "" : sink.contentEncoding().trim().toLowerCase(Locale.ROOT);
+            closed = !encoding.isEmpty() && !encoding.equals("identity");
             code = sink.status();
             type = sink.contentType() == null ? "" : sink.contentType().toLowerCase(Locale.ROOT);
             events = type.contains("text/event-stream");
             String id = sink.sessionId();
             synchronized (lock) {
                 status = code;
+                packed = closed;
                 session = Recorder.cut(id == null ? "" : id, 200);
             }
         } catch (RuntimeException problem) {
@@ -185,9 +210,11 @@ final class WebExchange {
         // some servers give a call to a tool they do not have. Anything else goes out as it is.
         if (!holding) return;
         try {
-            String encoding = sink.contentEncoding() == null ? "" : sink.contentEncoding().toLowerCase(Locale.ROOT);
             boolean taken = code == 200 || (!events && (code == 400 || code == 404));
-            if ((!encoding.isEmpty() && !encoding.equals("identity")) || !taken || !(events || type.contains("json"))) holding = false;
+            if (closed || !taken || !(events || type.contains("json"))) holding = false;
+            // An event can go out longer or shorter than the server wrote it. When the length cannot
+            // be taken back, the stream goes out as it is.
+            else if (events && sink.hasLength() && !sink.dropLength()) holding = false;
         } catch (RuntimeException problem) {
             holding = false;
         }
@@ -243,12 +270,18 @@ final class WebExchange {
 
     // Takes the first complete event out of what is held, as it goes out. Null when none has all arrived.
     private byte[] firstEvent() {
-        byte[] all = held.toByteArray();
-        int end = eventEndIn(all, all.length);
-        if (end < 0) return null;
+        byte[] all = held.bytes();
+        int size = held.size();
+        int end = eventEndIn(all, searched, size);
+        if (end < 0) {
+            // What was searched is not searched again. The end of an event has four signs at most.
+            searched = Math.max(0, size - 3);
+            return null;
+        }
+        searched = 0;
         byte[] first = adjustEvent(Arrays.copyOf(all, end));
-        held = new ByteArrayOutputStream();
-        held.write(all, end, all.length - end);
+        held = new Held();
+        held.write(all, end, size - end);
         return first;
     }
 
@@ -259,7 +292,7 @@ final class WebExchange {
             holding = false;
             if (held.size() == 0) return;
             byte[] body = held.toByteArray();
-            held = new ByteArrayOutputStream();
+            held = new Held();
             sink.write(body, 0, body.length);
         }
     }
@@ -267,7 +300,8 @@ final class WebExchange {
     /** Forgets what is held: the server took back what it had written. */
     void reset() {
         synchronized (writing) {
-            held = new ByteArrayOutputStream();
+            held = new Held();
+            searched = 0;
             synchronized (lock) {
                 answered.reset();
                 answeredFull = false;
@@ -300,9 +334,12 @@ final class WebExchange {
         }
     }
 
-    /** Says where the first event of an event stream ends: just after its empty line. -1 when it has not all arrived. */
-    static int eventEndIn(byte[] text, int length) {
-        for (int at = 0; at < length; at++) {
+    /**
+     * Says where the first event of an event stream ends: just after its empty line. -1 when it has
+     * not all arrived. It looks from "from" on.
+     */
+    static int eventEndIn(byte[] text, int from, int length) {
+        for (int at = from; at < length; at++) {
             byte sign = text[at];
             if (sign != '\n' && sign != '\r') continue;
             // The end of a line: a line feed, a carriage return, or the two together.
@@ -348,13 +385,11 @@ final class WebExchange {
 
     // Sends an answer that is held whole when what is held is one complete JSON text: nothing more can follow it.
     private void sendIfWhole() throws IOException {
-        byte[] body = held.toByteArray();
-        int end = body.length;
-        while (end > 0 && (body[end - 1] == ' ' || body[end - 1] == '\n' || body[end - 1] == '\r' || body[end - 1] == '\t')) end--;
-        if (end == 0 || (body[end - 1] != '}' && body[end - 1] != ']')) return;
+        byte last = held.lastSign();
+        if (last != '}' && last != ']') return;
         boolean whole;
         try {
-            whole = Json.read(body) != Json.FAILED;
+            whole = Json.read(held.toByteArray()) != Json.FAILED;
         } catch (RuntimeException problem) {
             whole = false;
         }
@@ -370,7 +405,7 @@ final class WebExchange {
             if (!holding) return;
             holding = false;
             byte[] body = held.toByteArray();
-            held = new ByteArrayOutputStream();
+            held = new Held();
             // What is left of a stream is an event that never ended. It goes out as it is.
             if (!stream) body = whole(body);
             if (body.length > 0) sink.write(body, 0, body.length);
@@ -412,7 +447,7 @@ final class WebExchange {
         try {
             boolean look;
             synchronized (lock) {
-                if (recorded || tooLarge) return;
+                if (recorded || tooLarge || packed) return;
                 if (!answeredFull) {
                     if (answered.size() + length > MAX_WATCHED_ANSWER) answeredFull = true;
                     else answered.write(piece, offset, length);
@@ -425,7 +460,7 @@ final class WebExchange {
             if (!look) return;
             Instant finished = Instant.now();
             askWhoIs();
-            Core.Work.later(() -> look(finished, false));
+            Core.Work.later(size(), () -> look(finished, false));
         } catch (RuntimeException problem) {
             // Never the server's problem.
         }
@@ -461,9 +496,16 @@ final class WebExchange {
                 begin();
             }
             askWhoIs();
-            Core.Work.later(() -> look(finished, true));
+            Core.Work.later(size(), () -> look(finished, true));
         } catch (RuntimeException problem) {
             // Never the server's problem.
+        }
+    }
+
+    // How many bytes are kept of the request and the answer.
+    private int size() {
+        synchronized (lock) {
+            return asked.size() + answered.size();
         }
     }
 

@@ -90,6 +90,32 @@ class ServletTest {
                 return;
             }
             if (how.contains("length")) response.setContentLength(text.length);
+            if (how.contains("packed")) {
+                response.setHeader("Content-Encoding", "gzip");
+                java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream();
+                try (java.util.zip.GZIPOutputStream pack = new java.util.zip.GZIPOutputStream(packed)) {
+                    pack.write(text);
+                }
+                response.getOutputStream().write(packed.toByteArray());
+                return;
+            }
+            if (how.contains("events")) {
+                // A short stream, written with a length.
+                byte[] event = ("data: " + answer + "\n\n").getBytes(StandardCharsets.UTF_8);
+                response.setContentType("text/event-stream");
+                response.setContentLength(event.length);
+                response.getOutputStream().write(event);
+                return;
+            }
+            if (how.contains("letters")) {
+                // Text written sign by sign, with a character that takes two, and one half at the end.
+                response.setContentType("application/json;charset=UTF-8");
+                PrintWriter writer = response.getWriter();
+                for (char sign : ("{\"heard\":" + Json.write(body) + ",\"dragon\":\"\ud83d\udc09\"}").toCharArray()) writer.write(sign);
+                writer.flush();
+                writer.write('\ud83d');
+                return;
+            }
             response.getOutputStream().write(text, 0, 15);
             response.getOutputStream().write(text, 15, text.length - 15);
         }
@@ -178,6 +204,123 @@ class ServletTest {
             assertEquals("dragon-desktop/1.0", calls.get(4).get("user_agent"));
             assertEquals(Boolean.FALSE, calls.get(4).get("answer_empty"));
             Helpers.mustNotHold(sink.text(), "user-4711", "2026-11-01", "11/01/2026", "p-user");
+        }
+    }
+
+    @Test
+    void lettersArriveAsTheServerReadsAndWritesThem() throws Exception {
+        try (Helpers.Sink sink = new Helpers.Sink(); Served plain = new Served(null); Served tracked = new Served(new MindTheDragonsFilter(sink.options()))) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"a\":\"\u00e9 \ud83d\udc09\"}}";
+            for (String path : new String[] {"/letters/mcp", "/letters/reader/mcp"}) {
+                String want = plain.post(path, body).body();
+                assertTrue(want.contains("\"dragon\":\"\ud83d\udc09\""), want);
+                assertEquals(want, tracked.post(path, body).body());
+            }
+            assertEquals(shown(plain.post("/letters/reader/mcp", body, "Content-Type", "application/json;charset=no-such")), shown(tracked.post("/letters/reader/mcp", body, "Content-Type", "application/json;charset=no-such")));
+        }
+    }
+
+    @Test
+    void aPackedAnswerIsPassedOnAndAStreamWithALengthGoesOutWhole() throws Exception {
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            sink.settings = Helpers.ALL_ON;
+            sink.answer = "{\"settings\":" + Helpers.ALL_ON + "}";
+            try (Served plain = new Served(null); Served tracked = new Served(new MindTheDragonsFilter(sink.options().allowAppSwitches(true)))) {
+                Helpers.until(() -> sink.requests() >= 1);
+                Thread.sleep(100);
+                HttpResponse<String> events = tracked.post("/events/mcp", Helpers.LIST_TOOLS);
+                assertTrue(events.body().contains(Switches.FEEDBACK_TOOL) && events.body().endsWith("\n\n"), events.body());
+                assertEquals(3, Json.list(Json.object(Json.object(Json.read(Observe.dataOf(events.body()))), "result"), "tools").size());
+                HttpResponse<String> packed = tracked.post("/packed/mcp", Helpers.LIST_TOOLS);
+                assertEquals("gzip", packed.headers().firstValue("Content-Encoding").orElse(""));
+                assertEquals(shown(plain.post("/packed/mcp", Helpers.LIST_TOOLS)), shown(packed));
+                String call = Helpers.call(1, "{\"start_date\":\"2026-11-01\"}");
+                assertEquals(shown(plain.post("/packed/mcp", call)), shown(tracked.post("/packed/mcp", call)));
+                Helpers.until(() -> sink.records("tool_call").size() >= 1);
+                assertEquals("unknown", sink.records("tool_call").get(0).get("outcome"));
+            }
+        }
+    }
+
+    private static long ourThreads() {
+        return Thread.getAllStackTraces().keySet().stream().filter(one -> one.isAlive() && (one.getName().equals("mindthedragons") || one.getName().equals("mindthedragons-send"))).count();
+    }
+
+    @Test
+    void ourThreadsEndWithTheLastFilterAndStartAgain() throws Exception {
+        String call = Helpers.call(1, "{\"start_date\":\"2026-11-01\"}");
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            for (int round = 1; round <= 2; round++) {
+                try (Served first = new Served(new MindTheDragonsFilter(sink.options()))) {
+                    try (Served second = new Served(new MindTheDragonsFilter(sink.options()))) {
+                        second.post("/mcp", call);
+                    }
+                    // What was asked last is sent before the threads end.
+                    first.post("/mcp", call);
+                }
+                Helpers.until(() -> ourThreads() == 0);
+                assertEquals(2 * round, sink.records("tool_call").size());
+            }
+        }
+    }
+
+    @Test
+    void aLargeEventInSmallPiecesIsNotSlow() throws Exception {
+        byte[] event = ("data: {\"a\":\"" + "x".repeat(1_500_000) + "\"}\n\n").getBytes(StandardCharsets.UTF_8);
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            sink.settings = Helpers.ALL_ON;
+            Core core = new Core(sink.options().allowAppSwitches(true));
+            Helpers.until(() -> core.recorder.listed().any());
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            WebExchange exchange = new WebExchange(core, new WebExchange.RequestSeen(), new WebExchange.Sink() {
+                @Override
+                public void write(byte[] piece, int offset, int length) {
+                    out.write(piece, offset, length);
+                }
+
+                @Override
+                public int status() {
+                    return 200;
+                }
+
+                @Override
+                public void status(int status) {
+                }
+
+                @Override
+                public String contentType() {
+                    return "text/event-stream";
+                }
+
+                @Override
+                public String contentEncoding() {
+                    return null;
+                }
+
+                @Override
+                public String sessionId() {
+                    return null;
+                }
+
+                @Override
+                public boolean hasLength() {
+                    return false;
+                }
+
+                @Override
+                public void length(long length) {
+                }
+
+                @Override
+                public boolean dropLength() {
+                    return true;
+                }
+            }, null);
+            exchange.prepare(Helpers.LIST_TOOLS.getBytes(StandardCharsets.UTF_8));
+            java.time.Instant before = java.time.Instant.now();
+            for (int at = 0; at < event.length; at += 50) exchange.write(event, at, Math.min(50, event.length - at));
+            assertTrue(java.time.Duration.between(before, java.time.Instant.now()).toMillis() < 2000);
+            assertEquals(event.length, out.size());
         }
     }
 

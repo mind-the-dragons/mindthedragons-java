@@ -35,13 +35,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Enumeration;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
@@ -54,6 +57,10 @@ public final class MindTheDragonsFilter implements Filter {
     private Options options;
     private Core core;
     private Function<HttpServletRequest, Identity> identify;
+
+    // How many filters the web server has in use.
+    private static final AtomicInteger IN_USE = new AtomicInteger();
+    private boolean counted;
 
     /** For a filter that is named in web.xml: its settings are read from the filter's init parameters "key" and "endpoint". */
     public MindTheDragonsFilter() {
@@ -75,9 +82,10 @@ public final class MindTheDragonsFilter implements Filter {
 
     /**
      * Says who a call is for. Optional, and recommended. It is given the request, after your sign-in
-     * has looked at it, and runs once the server has written its answer. Have it only read what your
-     * sign-in already put on the request. Each ID is scrambled on this server before it is sent. If
-     * it throws, the call is recorded without IDs.
+     * has looked at it, and runs once the server has written its answer. It runs on the thread of the
+     * request, which waits for it, so have it only read what your sign-in already put on the
+     * request, and never ask a database or another service. Each ID is scrambled on this server
+     * before it is sent. If it throws, the call is recorded without IDs.
      */
     public MindTheDragonsFilter identify(Function<HttpServletRequest, Identity> identify) {
         this.identify = identify;
@@ -122,10 +130,13 @@ public final class MindTheDragonsFilter implements Filter {
     @Override
     public void init(FilterConfig config) {
         try {
-            if (core != null || config == null) return;
-            use(new Options().key(config.getInitParameter("key")).endpoint(config.getInitParameter("endpoint")).path(config.getInitParameter("path"))
+            if (core == null && config != null) use(new Options().key(config.getInitParameter("key")).endpoint(config.getInitParameter("endpoint")).path(config.getInitParameter("path"))
                 .idSecret(config.getInitParameter("idSecret")).allowAppSwitches(yes(config, "allowAppSwitches")).neverSendValues(yes(config, "neverSendValues"))
                 .neverSendRealIds(yes(config, "neverSendRealIds")).neverSendAddress(yes(config, "neverSendAddress")));
+            if (core != null && !counted) {
+                counted = true;
+                IN_USE.incrementAndGet();
+            }
         } catch (Throwable problem) {
             // Never the server's problem.
         }
@@ -133,6 +144,17 @@ public final class MindTheDragonsFilter implements Filter {
 
     @Override
     public void destroy() {
+        // The web app is taken down. With the last filter, what still waits is sent, for two seconds
+        // at most, and the Hatchling's own threads end, so that nothing of the web app stays behind.
+        try {
+            if (!counted) return;
+            counted = false;
+            if (IN_USE.decrementAndGet() > 0) return;
+            MindTheDragons.flush(Duration.ofSeconds(2));
+            Core.Work.stop();
+        } catch (Throwable problem) {
+            // Never the server's problem.
+        }
     }
 
     private boolean watched(HttpServletRequest request) {
@@ -306,12 +328,13 @@ public final class MindTheDragonsFilter implements Filter {
         public BufferedReader getReader() throws IOException {
             if (reader == null) {
                 if (input != null) throw new IllegalStateException("getInputStream() has already been called for this request");
+                // The same as the web server does: ISO-8859-1 when the request does not say it.
                 String encoding = getCharacterEncoding();
-                Charset charset = StandardCharsets.UTF_8;
+                Charset charset = StandardCharsets.ISO_8859_1;
                 try {
                     if (encoding != null) charset = Charset.forName(encoding);
-                } catch (RuntimeException unknown) {
-                    charset = StandardCharsets.UTF_8;
+                } catch (IllegalArgumentException unknown) {
+                    throw new UnsupportedEncodingException(encoding);
                 }
                 reader = new BufferedReader(new InputStreamReader(getInputStream(), charset));
             }
@@ -682,6 +705,16 @@ public final class MindTheDragonsFilter implements Filter {
             real().setContentLengthLong(length);
         }
 
+        @Override
+        public boolean dropLength() {
+            String before = real().getHeader("Content-Length");
+            real().setContentLength(-1);
+            if (!hasLength()) return true;
+            // This web server does not take it back.
+            if (before != null) real().setContentLengthLong(Long.parseLong(before));
+            return false;
+        }
+
         // ---- What the server writes to ----
 
         @Override
@@ -858,6 +891,8 @@ public final class MindTheDragonsFilter implements Filter {
         private final Charset charset;
         boolean quiet;
         IOException failed;
+        // The first half of a character that takes two. It waits for the second half, as a web server's own writer has it wait. 0 when there is none.
+        private char half;
 
         Pieces(TrackedResponse answer, PrintWriter real, Charset charset) {
             this.answer = answer;
@@ -867,7 +902,14 @@ public final class MindTheDragonsFilter implements Filter {
 
         @Override
         public void write(char[] from, int offset, int length) throws IOException {
-            byte[] piece = new String(from, offset, length).getBytes(charset);
+            String text = (half == 0 ? "" : String.valueOf(half)) + new String(from, offset, length);
+            half = 0;
+            if (!text.isEmpty() && Character.isHighSurrogate(text.charAt(text.length() - 1))) {
+                half = text.charAt(text.length() - 1);
+                text = text.substring(0, text.length() - 1);
+            }
+            if (text.isEmpty()) return;
+            byte[] piece = text.getBytes(charset);
             try {
                 answer.exchange.write(piece, 0, piece.length);
             } catch (IOException problem) {

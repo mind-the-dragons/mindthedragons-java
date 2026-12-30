@@ -20,7 +20,7 @@ With Maven:
 <dependency>
   <groupId>com.mindthedragons</groupId>
   <artifactId>mindthedragons</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
@@ -28,7 +28,7 @@ With Gradle:
 
 ```groovy
 repositories { mavenCentral() }
-dependencies { implementation "com.mindthedragons:mindthedragons:0.1.0" }
+dependencies { implementation "com.mindthedragons:mindthedragons:0.1.1" }
 ```
 
 Your server's key and the address to send to (`endpoint`) come from Mind the Dragons when you add your server. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.
@@ -138,7 +138,7 @@ new MindTheDragonsFilter(options)
         .account((String) request.getAttribute("organization")));
 ```
 
-1. `identify` is given the request (`HttpServletRequest`) after your sign-in has looked at it, only for a request that calls a tool, and only once your server has written its answer. Keep it to reading what is already on the request. If it throws, the call is recorded without IDs. On a server over standard input and output there is no request: there `identify` is a setting of `Options` that takes nothing, and one that takes longer than two seconds is not waited for.
+1. `identify` is given the request (`HttpServletRequest`) after your sign-in has looked at it, only for a request that calls a tool, and only once your server has written its answer. It runs on the thread of the request, which waits for it, so only read what your sign-in already put on the request. If it throws, the call is recorded without IDs. On a server over standard input and output there is no request: there `identify` is a setting of `Options` that takes nothing, and one that takes longer than two seconds is not waited for.
 2. The user and the account are the two names every screen knows. `with("project", id)` adds up to three more of your own naming. Use your own ID for a user, not an email address. Never give a key, a token or a session ID as an ID.
 3. **Every ID is scrambled on your server before it is sent** (HMAC-SHA-256, cut to 32 hex characters). The secret is your server's key, or `idSecret` if you set one. Mind the Dragons cannot turn a scrambled ID back.
 4. Real IDs are off by default. You can turn them on in the app for one name, such as "user". Only a plain ID is then sent as it is, never an email address. `neverSendRealIds` rules it out, whatever is turned on in the app.

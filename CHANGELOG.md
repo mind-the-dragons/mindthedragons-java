@@ -1,5 +1,18 @@
 # Changes
 
+## 0.1.1
+
+- Letters such as é or ü arrive as your server reads and writes them, on the web and over standard input and output, whatever way of writing letters the request or the computer uses.
+- `trackStdio`: a server that first asks whether there is anything to read hears of a line that has arrived.
+- When your web app is taken down, the Hatchling's own threads end with it.
+- Sending gives up in time, also when the answer of our service never ends or is very large.
+- With the switches allowed, a streamed answer for which your server gave a length goes out whole.
+- An answer that your server packs itself (gzip, for example) always goes out exactly as your server wrote it. How such a call ended is recorded as unknown.
+- A large streamed answer that your server writes in many small pieces no longer takes extra time.
+- What waits to be looked at now also has a limit in size (32 MB), so a rush of large answers cannot fill your server's memory. Calls past that are not recorded.
+- An email address, a phone number or a card number is now also recognised when it is written with full-width letters, Arabic digits, other kinds of dashes or characters nobody sees. Bank account numbers are left out too.
+- Two servers in one program that use the same key follow the strictest settings of the two: what one of them never sends (`neverSendValues`, `neverSendRealIds`, `neverSendAddress`) is not sent for the other either.
+
 ## 0.1.0
 
 The first version.

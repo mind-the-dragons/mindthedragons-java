@@ -10,6 +10,13 @@ import org.junit.jupiter.api.Test;
 
 class FiltersTest {
     @Test
+    void aSignThatCountsAsTheSameLetterDoesNotHideASecret() {
+        // The long s and the sign for kelvin.
+        assertEquals("", Filters.safeValue("note", "pa\u017f\u017fword: hunter2"));
+        assertEquals("", Filters.safeValue("note", "to\u212aen=abc123"));
+    }
+
+    @Test
     void valuesReasonsAndModelNamesAgainstTheSharedCases() throws Exception {
         List<String> wrong = new ArrayList<>();
         int count = 0;

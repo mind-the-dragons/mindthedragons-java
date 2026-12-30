@@ -21,6 +21,7 @@ package com.mindthedragons;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -31,7 +32,7 @@ public final class MindTheDragons {
     }
 
     /** The version of this Hatchling. Raise it with every change to the code. */
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.1.1";
 
     /** A server's input and output, as {@link #trackStdio(InputStream, OutputStream, Options)} hands them back. */
     public static final class Streams {
@@ -77,12 +78,29 @@ public final class MindTheDragons {
     public static void trackStdio(Options options) {
         try {
             if (options == null || !options.usable()) return;
-            Streams streams = trackStdio(System.in, System.out, options);
+            PrintStream before = System.out;
+            Streams streams = trackStdio(System.in, before, options);
             System.setIn(streams.input());
-            System.setOut(new PrintStream(streams.output(), true));
+            System.setOut(new PrintStream(streams.output(), true, charsetOf(before)));
         } catch (Throwable problem) {
             // Never the server's problem.
         }
+    }
+
+    // How a stream writes letters. Java 18 and later say it.
+    private static Charset charsetOf(PrintStream stream) {
+        try {
+            return (Charset) PrintStream.class.getMethod("charset").invoke(stream);
+        } catch (ReflectiveOperationException | RuntimeException older) {
+            // Java 17: the setting Java itself reads for System.out.
+        }
+        try {
+            String named = System.getProperty("sun.stdout.encoding");
+            if (named != null) return Charset.forName(named);
+        } catch (RuntimeException unknown) {
+            // The computer's own way is used.
+        }
+        return Charset.defaultCharset();
     }
 
     /**

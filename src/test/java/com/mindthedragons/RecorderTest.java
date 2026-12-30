@@ -122,6 +122,90 @@ class RecorderTest {
     }
 
     @Test
+    void aPatternThatCouldTakeLongIsGivenUpOnAndAnOrdinaryOneIsChecked() {
+        String[] slow = {"^(a+)+$", "^(a|a)*$", "a*a*a*a*b", "a?".repeat(40) + "b", "(a|a)".repeat(40) + "b", "^(?=a+)a+a+b", "(a*)\\1b", "[a-z]+[a-z]{1,200}[a-z]{1,200}b", "^" + "(a?)?".repeat(12) + "b", "^" + "a{0,3}".repeat(20) + "b"};
+        for (String pattern : slow) {
+            Instant before = Instant.now();
+            Observe.checkArguments(Json.read("{\"properties\":{\"q\":{\"type\":\"string\",\"pattern\":" + Json.write(pattern) + "}}}"), Map.of("q", "a".repeat(5000) + "!"));
+            assertTrue(Duration.between(before, Instant.now()).toMillis() < 500, pattern);
+        }
+        String[][] ordinary = {
+            {"^[A-Z]{3}-\\d+$", "ABC-12", "abc"}, {"^(red|green)$", "red", "blue"}, {"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", "a@b.example", "a"}, {"^https?://", "http://a", "ftp://a"},
+            {"^\\d{4}(-\\d{2})?$", "2026-12", "2026-1"}, {"^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$", "10.0.0.1", "10.0.0"}, {"^\\+?\\d{1,3}[- ]?\\(?\\d{3}\\)?[- ]?\\d{4}$", "+1 (555) 0100", "x"},
+        };
+        for (String[] one : ordinary) {
+            Object schema = Json.read("{\"properties\":{\"q\":{\"type\":\"string\",\"pattern\":" + Json.write(one[0]) + "}}}");
+            assertEquals(0, Observe.checkArguments(schema, Map.of("q", one[1])).size(), one[0]);
+            assertEquals("wrong_format", Observe.checkArguments(schema, Map.of("q", one[2])).get(0).reason(), one[0]);
+        }
+    }
+
+    @Test
+    void anAnswerThatNeverEndsOrIsVeryLargeIsNotWaitedFor() throws Exception {
+        for (boolean large : new boolean[] {false, true}) {
+            try (java.net.ServerSocket service = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))) {
+                Thread thread = new Thread(() -> {
+                    while (true) {
+                        try (java.net.Socket one = service.accept()) {
+                            one.getInputStream().read(new byte[64 * 1024]);
+                            java.io.OutputStream out = one.getOutputStream();
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 90000000\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                            // One sign now and then, or a lot at once and then nothing.
+                            if (large) out.write(new byte[200 * 1024]);
+                            for (int at = 0; at < 100; at++) {
+                                out.write(' ');
+                                out.flush();
+                                Thread.sleep(100);
+                            }
+                        } catch (Exception gone) {
+                            if (service.isClosed()) return;
+                        }
+                    }
+                });
+                thread.setDaemon(true);
+                thread.start();
+                Recorder recorder = new Recorder(new RecorderOptions().key("k").endpoint("http://127.0.0.1:" + service.getLocalPort()).timeout(Duration.ofMillis(700)), false);
+                recorder.record(Call.of("list_sightings", Outcome.SUCCESS));
+                Instant before = Instant.now();
+                recorder.flush();
+                // Two tries when the answer never ends. A large one is let go of at once, and the batch counts as taken.
+                assertTrue(Duration.between(before, Instant.now()).toMillis() < 3000);
+                assertEquals(large ? 0 : 1, recorder.dropped());
+            }
+        }
+    }
+
+    @Test
+    void whatOneServerNeverWantsSentIsNeverSentForTheOther() throws Exception {
+        try (Helpers.Sink sink = new Helpers.Sink()) {
+            Core.startOver();
+            Core.clock = () -> sink.clock;
+            sink.answer = "{\"settings\":{\"values\":{\"list_sightings\":{\"start_date\":\"all\"}},\"real_ids\":[\"user\"],\"errors\":\"message\"}}";
+            Recorder recorder = new Core(sink.options()).recorder;
+            recorder.setTools("[" + Helpers.SIGHTINGS + "]");
+            Recorder same = new Core(sink.options().neverSendValues(true).neverSendRealIds(true).neverSendAddress(true)).recorder;
+            assertTrue(recorder == same);
+            for (int round = 0; round < 2; round++) {
+                Recorder.Facts facts = new Recorder.Facts();
+                facts.tool = "list_sightings";
+                facts.outcome = Outcome.ERROR;
+                facts.inputs = Map.of("start_date", "2026-11-01");
+                facts.errorText = "The archive is closed";
+                facts.identity = Identity.user("user-4711");
+                facts.serverAddress = "https://mcp.dragons.com/mcp";
+                recorder.record(facts);
+                recorder.flush();
+            }
+            assertEquals(2, sink.records("tool_call").size());
+            Helpers.mustNotHold(sink.text(), "archive", "2026-11-01", "user-4711", "tool_values");
+            assertFalse(sink.headers.get(1).containsKey("x-mtd-address"));
+        } finally {
+            Core.clock = null;
+            Core.startOver();
+        }
+    }
+
+    @Test
     void aPausedServerSendsNothingAndABatchThatCannotBeSentIsGivenUpOn() throws Exception {
         try (Helpers.Sink sink = new Helpers.Sink()) {
             sink.answer = "{\"settings\":{\"values\":{},\"real_ids\":[],\"pause_until\":\"2999-01-01T00:00:00Z\"}}";
