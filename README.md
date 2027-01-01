@@ -31,7 +31,7 @@ repositories { mavenCentral() }
 dependencies { implementation "com.mindthedragons:mindthedragons:0.1.1" }
 ```
 
-Your server's key and the address to send to (`endpoint`) come from Mind the Dragons when you add your server. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.
+Your server's key comes from Mind the Dragons when you add your server. The address to send to (`endpoint`) is the same for every server: `https://ingest.mindthedragons.com`. The `https://` is required. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.
 
 ## The one line
 
@@ -47,7 +47,7 @@ import com.mindthedragons.Options;
 MindTheDragonsFilter mindTheDragons() {
     return new MindTheDragonsFilter(new Options()
         .key(System.getenv("MINDTHEDRAGONS_KEY"))
-        .endpoint("ENDPOINT"));
+        .endpoint("https://ingest.mindthedragons.com"));
 }
 ```
 
@@ -58,7 +58,7 @@ With the official MCP package (`io.modelcontextprotocol.sdk:mcp`), whose web ser
 context.addServletContainerInitializer((classes, servletContext) ->
     MindTheDragonsFilter.register(servletContext, new Options()
         .key(System.getenv("MINDTHEDRAGONS_KEY"))
-        .endpoint("ENDPOINT")), null);
+        .endpoint("https://ingest.mindthedragons.com")), null);
 ```
 
 On Jetty:
@@ -66,7 +66,7 @@ On Jetty:
 ```java
 handler.addFilter(new FilterHolder(new MindTheDragonsFilter(new Options()
     .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("ENDPOINT"))), "/*", EnumSet.of(DispatcherType.REQUEST));
+    .endpoint("https://ingest.mindthedragons.com"))), "/*", EnumSet.of(DispatcherType.REQUEST));
 ```
 
 In a `web.xml`, name the class `com.mindthedragons.MindTheDragonsFilter` and give it the init parameters `key` and `endpoint`.
@@ -81,7 +81,7 @@ import com.mindthedragons.Options;
 
 MindTheDragons.trackStdio(new Options()
     .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("ENDPOINT"));
+    .endpoint("https://ingest.mindthedragons.com"));
 
 // The official MCP package, as before:
 McpServer.sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper()))
@@ -200,7 +200,7 @@ For a server the one line does not cover, your code tells a recorder about each 
 ```java
 Recorder recorder = MindTheDragons.createRecorder(new RecorderOptions()
     .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("ENDPOINT")
+    .endpoint("https://ingest.mindthedragons.com")
     .tools(toolsJson));
 
 // after a tool call has answered:
@@ -218,7 +218,7 @@ Settings of `Options` (and of `RecorderOptions`, which has the first two, `tools
 | Setting | What it does |
 |---|---|
 | `key` | The key for this server. With no key the Hatchling does nothing. |
-| `endpoint` | The address records are sent to. With no address the Hatchling does nothing. |
+| `endpoint` | The address records are sent to: `https://ingest.mindthedragons.com`. With no address the Hatchling does nothing. |
 | `tools` | Your server's tool definitions, as it lists them. Optional: without it they are read from the server's own answers to `tools/list`. |
 | `path` | Behind a servlet: only requests to this path are looked at. Default: paths that end in `/mcp`, and requests that an AI app marks as MCP in their headers. |
 | `identify` | Says who a call is for, on a server over standard input and output. Behind a servlet it is set on the filter. |
