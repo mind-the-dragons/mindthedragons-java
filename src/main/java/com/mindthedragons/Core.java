@@ -96,7 +96,7 @@ final class Core {
             facts.vendorClient = seen.vendorClient;
             facts.switches = true;
             Observe.sentBy(facts, seen.params, seen.client);
-            if (taken != null) facts.modelText = taken.get("model");
+            facts.modelText = Observe.modelSaid(seen.params, taken == null ? null : taken.get("model"));
             recorder.report(told.text, told.kind, facts);
             return true;
         }

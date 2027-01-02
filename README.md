@@ -20,7 +20,7 @@ With Maven:
 <dependency>
   <groupId>com.mindthedragons</groupId>
   <artifactId>mindthedragons</artifactId>
-  <version>0.2.0</version>
+  <version>0.2.1</version>
 </dependency>
 ```
 
@@ -28,7 +28,7 @@ With Gradle:
 
 ```groovy
 repositories { mavenCentral() }
-dependencies { implementation "com.mindthedragons:mindthedragons:0.2.0" }
+dependencies { implementation "com.mindthedragons:mindthedragons:0.2.1" }
 ```
 
 Your server's key comes from Mind the Dragons when you add your server. That is all the Hatchling needs: it knows the address to send to. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.

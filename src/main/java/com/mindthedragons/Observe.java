@@ -164,6 +164,15 @@ final class Observe {
         }
     }
 
+    // The name of the model that made a call. An app that names its model on the call itself knows
+    // it for certain, so that name goes before the one the agent wrote. Only that name is read.
+    static Object modelSaid(Map<String, Object> params, Object written) {
+        Map<String, Object> meta = Json.object(params, "_meta");
+        Map<String, Object> turn = meta == null ? null : Json.object(meta, "x-codex-turn-metadata");
+        String named = turn == null ? null : Json.text(turn, "model");
+        return named != null && named.length() <= 1024 && !named.trim().isEmpty() ? named : written;
+    }
+
     // Reads MCP's own way for a server to say "this is a long job": the answer is a task, not the
     // tool's result. Null for any other answer.
     private static String taskOutcome(Map<String, Object> result) {
@@ -519,6 +528,7 @@ final class Observe {
                 facts.modelText = seen.taken.get("model");
                 facts.likeText = seen.taken.get("like");
             }
+            facts.modelText = modelSaid(seen.params, facts.modelText);
         }
         recorder.record(facts);
         return true;

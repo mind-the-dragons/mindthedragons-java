@@ -32,7 +32,7 @@ public final class MindTheDragons {
     }
 
     /** The version of this Hatchling. Raise it with every change to the code. */
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.2.1";
 
     /** A server's input and output, as {@link #trackStdio(InputStream, OutputStream, Options)} hands them back. */
     public static final class Streams {

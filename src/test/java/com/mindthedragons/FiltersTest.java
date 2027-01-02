@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test;
 
 class FiltersTest {
     @Test
+    void theModelAnAppNamesOnTheCallGoesFirst() {
+        assertEquals("gpt-6.3-astra", Observe.modelSaid(Map.of("_meta", Map.of("x-codex-turn-metadata", Map.of("model", "gpt-6.3-astra"))), "written"));
+        for (Object model : List.of(" ", 5, "x".repeat(2000))) {
+            assertEquals("written", Observe.modelSaid(Map.of("_meta", Map.of("x-codex-turn-metadata", Map.of("model", model))), "written"));
+        }
+        assertEquals("written", Observe.modelSaid(Map.of("_meta", "text"), "written"));
+        assertEquals("written", Observe.modelSaid(Map.of(), "written"));
+    }
+
+    @Test
     void aSignThatCountsAsTheSameLetterDoesNotHideASecret() {
         // The long s and the sign for kelvin.
         assertEquals("", Filters.safeValue("note", "pa\u017f\u017fword: hunter2"));

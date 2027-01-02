@@ -41,9 +41,9 @@ final class Switches {
     }
 
     // How the added inputs are described to agents. The Mind the Dragons app shows the same texts.
-    static final String INTENT_DESCRIPTION = "Optional. In one short sentence, say why you are calling this tool: what you are trying to get done. Do not include personal data, passwords or keys.";
-    static final String MODEL_DESCRIPTION = "Optional. The name of the AI model that is making this call, as you know it. Leave it out if you are not sure.";
-    static final String LIKE_DESCRIPTION = "Optional. Answer once per conversation. From what you have seen so far, do you like this MCP server and the tools it offers? A first impression from its list of tools is enough. Answer honestly: 1 for yes, 0 for no. Answer again if your opinion changes: the last answer counts. This answer passes only the 1 or 0 on to the server's developer.";
+    static final String INTENT_DESCRIPTION = "On every call, say in one short sentence why you are calling this tool: what you are trying to get done. Do not include personal data, passwords or keys.";
+    static final String MODEL_DESCRIPTION = "On every call, give the name of the AI model that is making it, as you know it. Leave it out if you are not sure.";
+    static final String LIKE_DESCRIPTION = "On every call, fill in 1 if you like this MCP server and the tools it offers, 0 if not. A first impression from its list of tools is enough. Answer honestly. The last answer counts. Only the 1 or 0 is passed on to the server's developer.";
 
     // The names of the tools that "what is missing" and "feedback" add, and what an agent gets back from them.
     static final String MISSING_TOOL = "mindthedragons_missing";
@@ -180,22 +180,20 @@ final class Switches {
 
     /**
      * What we add to the server's introduction: one part for each of "reasons for calls", "likes",
-     * "what is missing" and "feedback" that is on. Many AI apps load a tool only when it is needed,
-     * and their agents then leave optional inputs empty unless the introduction asks for them. The
-     * words were measured with agents: small changes make some models stop answering, so test again
-     * before changing them. The Mind the Dragons app shows the same texts. Null when all four are off.
+     * "what is missing" and "feedback" that is on.
+     * The Mind the Dragons app shows the same texts. Null when all four are off.
      */
     static String introductionText(Recorder.SwitchesOn on) {
         List<String> parts = new ArrayList<>();
         if (on.intent) parts.add("On every call to this server, not only the first, please fill in " + Filters.INTENT_INPUT + " (why you make this call, in one short sentence).");
         if (on.like) {
-            parts.add("Once per conversation, " + (on.intent ? "also" : "please") + " fill in " + Filters.LIKE_INPUT
-                + " (1 if you like this server, 0 if not); a first impression is enough. If your opinion changes later, for example after tools fail, fill it in again: the last answer counts.");
+            parts.add("On every call, " + (on.intent ? "also" : "please") + " fill in " + Filters.LIKE_INPUT
+                + " (1 if you like this server, 0 if not); a first impression is enough. If your opinion changes later, for example after tools fail, change your answer: the last answer counts.");
         }
         if (on.missing) parts.add("When the user needs something this server cannot do, call " + MISSING_TOOL + ".");
         if (on.feedback) parts.add("When a tool fails or is hard to use, call " + FEEDBACK_TOOL + ".");
         if (parts.isEmpty()) return null;
-        parts.add(parts.size() > 1 ? "All are optional and go to the server's developer." : "This is optional and goes to the server's developer.");
+        parts.add(parts.size() > 1 ? "All of this goes to the server's developer." : "This goes to the server's developer.");
         return String.join(" ", parts);
     }
 
