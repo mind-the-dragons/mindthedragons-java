@@ -47,7 +47,7 @@ final class Core {
         if (switches && given != null) given = Switches.ownTools(given);
         this.tools = new Observe.KnownTools(recorder, given);
         // What an earlier start of this server knew about the switches is read at once.
-        if (switches) recorder.useMemory(memoryFolderFor.get(), options.endpoint);
+        if (switches) recorder.useMemory(memoryFolderFor.get());
         // A server that allows the switches asks at once what is turned on, on the Hatchling's
         // thread, so that it knows before an AI app asks for the list of tools.
         hear();
@@ -55,8 +55,9 @@ final class Core {
     }
 
     private static Recorder recorderFor(Options options) {
+        String endpoint = Recorder.cleanEndpoint(options.endpoint);
         synchronized (TRACKED) {
-            String id = options.endpoint + "\n" + options.key;
+            String id = endpoint + "\n" + options.key;
             Recorder known = TRACKED.get(id);
             if (known != null) {
                 known.restrict(options.neverSendValues, options.neverSendRealIds, options.neverSendAddress);

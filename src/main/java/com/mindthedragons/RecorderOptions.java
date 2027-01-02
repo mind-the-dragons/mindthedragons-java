@@ -29,7 +29,7 @@ public final class RecorderOptions {
         return this;
     }
 
-    /** The address records are sent to. With no address the recorder does nothing. */
+    /** The address to send to. Optional: without it the usual address is used. */
     public RecorderOptions endpoint(String endpoint) {
         this.endpoint = endpoint;
         return this;

@@ -109,9 +109,14 @@ final class Helpers {
 
     /** Reads one of the lists of cases that every Hatchling and the ingest service share. */
     static List<Object> cases(String name) throws IOException {
+        return Json.list(Json.object(whole(name)), "cases");
+    }
+
+    /** Reads one of the shared files as it is. */
+    static Object whole(String name) throws IOException {
         for (Path folder = Paths.get("").toAbsolutePath(); folder != null; folder = folder.getParent()) {
             for (Path path : new Path[] {folder.resolve("src/test/resources/cases").resolve(name), folder.resolve(name)}) {
-                if (Files.isRegularFile(path)) return Json.list(Json.object(Json.read(Files.readAllBytes(path))), "cases");
+                if (Files.isRegularFile(path)) return Json.read(Files.readAllBytes(path));
             }
         }
         throw new IOException("the list of cases " + name + " was not found");
@@ -145,6 +150,9 @@ final class Helpers {
     static String answerFor(String text) {
         Map<String, Object> message = Json.object(Json.read(text));
         if (message == null || !message.containsKey("id")) return null;
+        // A test can say itself what the server answers, to the letter.
+        String told = Json.text(Json.object(message, "params"), "answer");
+        if (told != null) return told;
         String id = Json.write(message.get("id"));
         String method = Json.text(message, "method");
         if ("initialize".equals(method)) return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dragons\",\"version\":\"1.0\"}}}";

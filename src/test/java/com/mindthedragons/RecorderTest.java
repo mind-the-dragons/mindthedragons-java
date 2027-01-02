@@ -238,7 +238,7 @@ class RecorderTest {
         gone.flush();
         assertEquals(1, gone.dropped());
         // Without a key, or with an address that is not a web address, nothing is sent at all.
-        for (RecorderOptions options : new RecorderOptions[] {new RecorderOptions().endpoint("https://ingest.test"), new RecorderOptions().key("k").endpoint("file:///etc/passwd"), new RecorderOptions().key("k"), null}) {
+        for (RecorderOptions options : new RecorderOptions[] {new RecorderOptions().endpoint("https://ingest.test"), new RecorderOptions().key("k").endpoint("file:///etc/passwd"), null}) {
             Recorder silent = new Recorder(options, false);
             silent.record(Call.of("list_sightings", Outcome.SUCCESS));
             silent.flush();

@@ -20,7 +20,7 @@ With Maven:
 <dependency>
   <groupId>com.mindthedragons</groupId>
   <artifactId>mindthedragons</artifactId>
-  <version>0.1.1</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
@@ -28,10 +28,10 @@ With Gradle:
 
 ```groovy
 repositories { mavenCentral() }
-dependencies { implementation "com.mindthedragons:mindthedragons:0.1.1" }
+dependencies { implementation "com.mindthedragons:mindthedragons:0.2.0" }
 ```
 
-Your server's key comes from Mind the Dragons when you add your server. The address to send to (`endpoint`) is the same for every server: `https://ingest.mindthedragons.com`. The `https://` is required. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.
+Your server's key comes from Mind the Dragons when you add your server. That is all the Hatchling needs: it knows the address to send to. Keep the key in a secret named `MINDTHEDRAGONS_KEY`. Never write it into your code.
 
 ## The one line
 
@@ -46,8 +46,7 @@ import com.mindthedragons.Options;
 @Bean
 MindTheDragonsFilter mindTheDragons() {
     return new MindTheDragonsFilter(new Options()
-        .key(System.getenv("MINDTHEDRAGONS_KEY"))
-        .endpoint("https://ingest.mindthedragons.com"));
+        .key(System.getenv("MINDTHEDRAGONS_KEY")));
 }
 ```
 
@@ -57,16 +56,14 @@ With the official MCP package (`io.modelcontextprotocol.sdk:mcp`), whose web ser
 // "transport" is your HttpServletStreamableServerTransportProvider, HttpServletStatelessServerTransport or HttpServletMcpTransport.
 context.addServletContainerInitializer((classes, servletContext) ->
     MindTheDragonsFilter.register(servletContext, new Options()
-        .key(System.getenv("MINDTHEDRAGONS_KEY"))
-        .endpoint("https://ingest.mindthedragons.com")), null);
+        .key(System.getenv("MINDTHEDRAGONS_KEY"))), null);
 ```
 
 On Jetty:
 
 ```java
 handler.addFilter(new FilterHolder(new MindTheDragonsFilter(new Options()
-    .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("https://ingest.mindthedragons.com"))), "/*", EnumSet.of(DispatcherType.REQUEST));
+    .key(System.getenv("MINDTHEDRAGONS_KEY")))), "/*", EnumSet.of(DispatcherType.REQUEST));
 ```
 
 In a `web.xml`, name the class `com.mindthedragons.MindTheDragonsFilter` and give it the init parameters `key` and `endpoint`.
@@ -80,8 +77,7 @@ import com.mindthedragons.MindTheDragons;
 import com.mindthedragons.Options;
 
 MindTheDragons.trackStdio(new Options()
-    .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("https://ingest.mindthedragons.com"));
+    .key(System.getenv("MINDTHEDRAGONS_KEY")));
 
 // The official MCP package, as before:
 McpServer.sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper()))
@@ -187,7 +183,7 @@ Some things are turned on in the Mind the Dragons app, with no change to your co
 
 **What agents see.** "Likes", "Reasons for calls", "What is missing", "Feedback" and "AI model name" add an optional input or a tool to your server, so your code has to allow them first, once, with `.allowAppSwitches(true)`. Without it nothing in the Hatchling ever touches a request or an answer. With it:
 
-1. While a switch is on in the app, your server's list of tools goes out with what the switch adds.
+1. While a switch is on in the app, your server's list of tools goes out with what the switch adds. While "Likes", "Reasons for calls", "What is missing" or "Feedback" is on, your server's introduction (`instructions`) also has a short text that asks agents for it, after your own opening lines. Your own text is not changed.
 2. What a switch adds to a call is taken out before your server sees the call. A request with nothing of ours in it reaches your server byte for byte.
 3. A call to an added tool goes to your server first, so your own sign-in still decides who gets an answer. Your server has no such tool and says so, and only then does the agent get the added tool's answer. An answer in which your server refuses the request for another reason goes out as it is.
 4. It never waits on the network. Everything it adds has a name that starts with `mindthedragons_`. A tool that has an input of the same name itself is left alone.
@@ -200,7 +196,6 @@ For a server the one line does not cover, your code tells a recorder about each 
 ```java
 Recorder recorder = MindTheDragons.createRecorder(new RecorderOptions()
     .key(System.getenv("MINDTHEDRAGONS_KEY"))
-    .endpoint("https://ingest.mindthedragons.com")
     .tools(toolsJson));
 
 // after a tool call has answered:
@@ -218,7 +213,7 @@ Settings of `Options` (and of `RecorderOptions`, which has the first two, `tools
 | Setting | What it does |
 |---|---|
 | `key` | The key for this server. With no key the Hatchling does nothing. |
-| `endpoint` | The address records are sent to: `https://ingest.mindthedragons.com`. With no address the Hatchling does nothing. |
+| `endpoint` | Optional. The address records are sent to. Without it that is `https://ingest.mindthedragons.com`. Records always go out over `https://`, also when the address is given without it or with `http://`. Only a stand-in on the same computer (`localhost`) is reached over `http://`. An address that cannot be used is mentioned once in the server's log, and nothing is sent. |
 | `tools` | Your server's tool definitions, as it lists them. Optional: without it they are read from the server's own answers to `tools/list`. |
 | `path` | Behind a servlet: only requests to this path are looked at. Default: paths that end in `/mcp`, and requests that an AI app marks as MCP in their headers. |
 | `identify` | Says who a call is for, on a server over standard input and output. Behind a servlet it is set on the filter. |
@@ -242,7 +237,7 @@ Java 17 or later. Behind a servlet it needs Jakarta Servlet 5 or later, which yo
 3. A request of more than 256 KB is not recorded. An answer is read up to 2 MB.
 4. An AI app that speaks MCP 2025-11-25 or older says its name once, when it connects. On a server that keeps no sessions, its calls arrive without the app's name. The `User-Agent` header is still sent.
 5. With the switches allowed, an answer is only changed when your server sends it as plain JSON or as an event stream, not packed, and a request of more than 1 MB is handed on as it arrived.
-6. A request or a list of tools that is changed is written out again as JSON. Its numbers and the order of its names stay as they were written.
+6. A request, a list of tools or an introduction that is changed is written out again as JSON. Its numbers and the order of its names stay as they were written.
 7. There is no one line yet for a server that is not behind a servlet, such as one on Spring WebFlux, Quarkus, Micronaut or Ktor. Use the plain function there.
 8. When your server answers a request that is not valid JSON by writing out its own stack trace, that trace holds one more line, the filter's.
 9. It does not promise that every record arrives. A server that is stopped the moment after a call, as some AI apps stop a server over standard input and output, can lose the calls of its last second.

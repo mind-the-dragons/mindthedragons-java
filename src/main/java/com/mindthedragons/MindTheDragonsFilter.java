@@ -1,7 +1,7 @@
 // The one line for an MCP server that a servlet container serves: Tomcat, Jetty, Undertow, and
 // with them Spring MVC and Spring Boot.
 //
-//     MindTheDragonsFilter.register(servletContext, new Options().key(...).endpoint("..."));
+//     MindTheDragonsFilter.register(servletContext, new Options().key(...));
 //
 // It works with any MCP server behind a servlet, whichever package it is made with. It passes
 // every request and every answer on as it is and keeps a copy of what went by. Reading that
@@ -49,7 +49,7 @@ import java.util.function.Function;
 
 /**
  * Has Mind the Dragons look at the MCP requests of a web app. Put it in front of your MCP server,
- * and after your sign-in. With no key or no endpoint it does nothing.
+ * and after your sign-in. With no key, or with an endpoint that is not a web address, it does nothing.
  */
 public final class MindTheDragonsFilter implements Filter {
     private static final String EXCHANGE = "com.mindthedragons.exchange";
@@ -62,7 +62,7 @@ public final class MindTheDragonsFilter implements Filter {
     private static final AtomicInteger IN_USE = new AtomicInteger();
     private boolean counted;
 
-    /** For a filter that is named in web.xml: its settings are read from the filter's init parameters "key" and "endpoint". */
+    /** For a filter that is named in web.xml: its settings are read from the filter's init parameters. Only "key" is needed. */
     public MindTheDragonsFilter() {
     }
 

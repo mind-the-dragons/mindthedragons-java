@@ -11,7 +11,7 @@ import java.util.function.Supplier;
 /**
  * The settings of the one line. They are the same for every kind of server.
  *
- * <pre>new Options().key(System.getenv("MINDTHEDRAGONS_KEY")).endpoint("...")</pre>
+ * <pre>new Options().key(System.getenv("MINDTHEDRAGONS_KEY"))</pre>
  */
 public final class Options {
     String key;
@@ -37,7 +37,7 @@ public final class Options {
         return this;
     }
 
-    /** The address records are sent to. With no address the Hatchling does nothing. */
+    /** The address to send to. Leave it out: the usual address is then used. */
     public Options endpoint(String endpoint) {
         this.endpoint = endpoint;
         return this;
@@ -108,7 +108,10 @@ public final class Options {
     /**
      * Allows the switches in the Mind the Dragons app that add an input or a tool to this server:
      * likes, reasons for calls, AI model name, what is missing and feedback. Each is turned on and
-     * off in the app. Without it nothing ever touches a request or an answer.
+     * off in the app. Without it nothing ever touches a request or an answer. While likes, reasons
+     * for calls, what is missing or feedback is on, the introduction this server sends to an AI app
+     * that connects ("instructions") also has a few sentences that ask agents for them. They come
+     * after your own opening lines. Your own text is not changed.
      */
     public Options allowAppSwitches(boolean allow) {
         this.allowAppSwitches = allow;
@@ -148,7 +151,8 @@ public final class Options {
         return this;
     }
 
+    /** Whether records can be sent with these settings: there is a key, and the address is not a wrong one. */
     boolean usable() {
-        return key != null && !key.isEmpty() && endpoint != null && !endpoint.isEmpty();
+        return key != null && !key.isEmpty() && Recorder.cleanEndpoint(endpoint) != null;
     }
 }

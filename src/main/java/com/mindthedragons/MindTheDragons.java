@@ -32,7 +32,7 @@ public final class MindTheDragons {
     }
 
     /** The version of this Hatchling. Raise it with every change to the code. */
-    public static final String VERSION = "0.1.1";
+    public static final String VERSION = "0.2.0";
 
     /** A server's input and output, as {@link #trackStdio(InputStream, OutputStream, Options)} hands them back. */
     public static final class Streams {
@@ -59,7 +59,7 @@ public final class MindTheDragons {
      * Wraps the stream a server gets its messages from and the stream it answers on, for a server
      * that is not reached over the web, such as one over standard input and output. It hands back a
      * pair that behaves exactly like them: give the pair to your MCP package in their place.
-     * With no key or no endpoint it hands back what it was given.
+     * With no key, or with an endpoint that is not a web address, it hands back what it was given.
      */
     public static Streams trackStdio(InputStream input, OutputStream output, Options options) {
         try {
@@ -73,7 +73,8 @@ public final class MindTheDragons {
 
     /**
      * The same for a server that reads System.in and writes System.out itself: both are replaced.
-     * Call it before your MCP package starts. With no key or no endpoint it changes nothing.
+     * Call it before your MCP package starts. With no key, or with an endpoint that is not a web
+     * address, it changes nothing.
      */
     public static void trackStdio(Options options) {
         try {

@@ -54,7 +54,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -102,6 +104,14 @@ public final class Recorder {
     private static final Duration REMEMBER_AGAIN = Duration.ofHours(1);
     // What is remembered is a few words. A longer file is not ours and is not read.
     private static final int MAX_REMEMBERED = 1000;
+
+    /** Where records go when the customer's code gives no address. It is the same for every server. */
+    static final String DEFAULT_ENDPOINT = "https://ingest.mindthedragons.com";
+    private static final int MAX_ENDPOINT = 500;
+    // A web address: "https://" or "http://" or neither, a host, a port and a path.
+    private static final Pattern WEB_ADDRESS = Pattern.compile("^(?:([Hh][Tt][Tt][Pp][Ss]?)://)?([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[::1\\])(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?\\z");
+    // True once the log was told about an address that cannot be used, so it is said only once. Tests set it back.
+    static final AtomicBoolean TOLD_ABOUT_ENDPOINT = new AtomicBoolean();
 
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9_.$-]{1,64}\\z");
     private static final Pattern SAFE_TOOL = Pattern.compile("^[A-Za-z0-9_.-]{1,128}\\z");
@@ -205,10 +215,16 @@ public final class Recorder {
         boolean any() {
             return intent || model || like || missing || feedback;
         }
+
+        /** Whether something is on that the server's introduction asks agents for. */
+        boolean introduces() {
+            return intent || like || missing || feedback;
+        }
     }
 
     private final String key;
     private final boolean usable;
+    private final String endpoint;
     private final String address;
     private final String settingsAddress;
     private final Duration timeout;
@@ -258,13 +274,12 @@ public final class Recorder {
 
     Recorder(RecorderOptions options, boolean auto) {
         RecorderOptions given = options == null ? new RecorderOptions() : options;
-        String base = given.endpoint == null ? "" : given.endpoint;
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        this.endpoint = cleanEndpoint(given.endpoint);
         this.key = given.key == null ? "" : given.key;
-        // Only a web address is ever sent to.
-        this.usable = !key.isEmpty() && (base.startsWith("https://") || base.startsWith("http://"));
-        this.address = base + "/v1/records";
-        this.settingsAddress = base + "/v1/settings";
+        // Without a key or a usable address nothing leaves this server.
+        this.usable = !key.isEmpty() && endpoint != null;
+        this.address = endpoint + "/v1/records";
+        this.settingsAddress = endpoint + "/v1/settings";
         this.timeout = given.timeout == null || given.timeout.isZero() || given.timeout.isNegative() ? Duration.ofSeconds(10) : given.timeout;
         this.givenClient = given.httpClient;
         this.noValues = given.neverSendValues;
@@ -280,6 +295,45 @@ public final class Recorder {
         }
         synchronized (ALL) {
             ALL.add(this);
+        }
+    }
+
+    /**
+     * The address to send to, made safe: "https://" is added when it is missing, "http://" becomes
+     * "https://", and nothing given means the usual address. The key goes out with every request, so
+     * it never travels unprotected. Only a stand-in on this same computer may be reached over "http://".
+     * An address that cannot be used gives null: then nothing is sent, and the log says so once.
+     */
+    static String cleanEndpoint(String given) {
+        String text = given == null ? "" : given.strip();
+        if (text.isEmpty()) return DEFAULT_ENDPOINT;
+        Matcher parts = text.length() <= MAX_ENDPOINT ? WEB_ADDRESS.matcher(text) : null;
+        boolean fits = parts != null && parts.find();
+        String host = fits ? parts.group(2) : "";
+        boolean here = host.equalsIgnoreCase("localhost") || host.equals("127.0.0.1") || host.equals("[::1]");
+        if (!fits || (!here && host.indexOf('.') < 0)) {
+            tellAboutEndpoint();
+            return null;
+        }
+        boolean plain = "http".equalsIgnoreCase(parts.group(1));
+        String port = parts.group(3) == null ? "" : parts.group(3);
+        // Port 80 is the port of "http://". It means nothing once the address is "https://".
+        if (plain && !here && port.equals(":80")) port = "";
+        String path = parts.group(4) == null ? "" : parts.group(4);
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') end--;
+        return (plain && here ? "http://" : "https://") + host + port + path.substring(0, end);
+    }
+
+    // Says once, on standard error, that the address cannot be used. Standard output may be the
+    // connection to the AI app itself, and a logger may write there. What was given is never
+    // repeated: it could be the key, put in the wrong place.
+    private static void tellAboutEndpoint() {
+        if (!TOLD_ABOUT_ENDPOINT.compareAndSet(false, true)) return;
+        try {
+            System.err.println("Mind the Dragons: the \"endpoint\" setting is not a web address, so nothing is sent. Leave it out, or use " + DEFAULT_ENDPOINT);
+        } catch (RuntimeException problem) {
+            // Never the server's problem.
         }
     }
 
@@ -1366,9 +1420,9 @@ public final class Recorder {
      * Tells the recorder where to remember the switches, and reads what an earlier start knew. It
      * is called once, when the server is given to the one line, never during a call.
      */
-    void useMemory(Path folder, String endpoint) {
+    void useMemory(Path folder) {
         try {
-            if (folder == null || noValues) return;
+            if (folder == null || noValues || !usable) return;
             // The name holds a fingerprint of the server's key, so that it cannot be guessed and holds nothing of the key.
             String name = "switches-" + hex(sha256("mindthedragons-settings-v1\n" + endpoint + "\n" + key), 16) + ".json";
             synchronized (lock) {

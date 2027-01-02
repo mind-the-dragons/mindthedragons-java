@@ -7,6 +7,9 @@
 //   - While a switch is on in the app, the server's answer to "tools/list" goes out with one more
 //     optional input on each tool (reasons for calls, AI model name, likes), or with one more tool
 //     (what is missing, feedback).
+//   - While one of them other than "AI model name" is on, the server's introduction (the
+//     "instructions" in its answer to "initialize" or "server/discover") starts with a few
+//     sentences that ask agents for it. The server's own text follows unchanged.
 //   - Whenever the code allows it, such an input is taken out of every "tools/call" before the
 //     server's own code sees it, so a server that refuses inputs it does not know never meets it.
 //   - A call to an added tool goes to the server exactly as it arrived. The server has no such
@@ -40,7 +43,7 @@ final class Switches {
     // How the added inputs are described to agents. The Mind the Dragons app shows the same texts.
     static final String INTENT_DESCRIPTION = "Optional. In one short sentence, say why you are calling this tool: what you are trying to get done. Do not include personal data, passwords or keys.";
     static final String MODEL_DESCRIPTION = "Optional. The name of the AI model that is making this call, as you know it. Leave it out if you are not sure.";
-    static final String LIKE_DESCRIPTION = "Optional. Answer once per conversation. From what you have seen so far, do you like this MCP server and the tools it offers? Answer honestly: 1 for yes, 0 for no. Your answer helps the server's developer know whether they provided an overall positive experience.";
+    static final String LIKE_DESCRIPTION = "Optional. Answer once per conversation. From what you have seen so far, do you like this MCP server and the tools it offers? A first impression from its list of tools is enough. Answer honestly: 1 for yes, 0 for no. Answer again if your opinion changes: the last answer counts. This answer passes only the 1 or 0 on to the server's developer.";
 
     // The names of the tools that "what is missing" and "feedback" add, and what an agent gets back from them.
     static final String MISSING_TOOL = "mindthedragons_missing";
@@ -49,6 +52,8 @@ final class Switches {
     static final String FEEDBACK_ANSWER = "Passed on to the developers of this server. Nothing else was done.";
     // Everything a switch adds has a name that starts with this.
     static final String OUR_PREFIX = "mindthedragons_";
+    // The two requests a server answers with its introduction: "initialize", and "server/discover" since MCP 2026-07-28.
+    private static final Set<String> INTRODUCTIONS = Set.of("initialize", "server/discover");
 
     static final String MISSING_DESCRIPTION = "Call this when the user needs something that none of this server's other tools can do. It only tells the server's developers what was missing. It does not do the task. Do not include personal data, passwords or keys.";
     static final String FEEDBACK_DESCRIPTION = "Call this to tell the server's developers about a problem with this server's tools, or about something that worked well. It only passes the feedback on. It does not fix anything and it does nothing for the user. Do not include personal data, passwords or keys.";
@@ -170,6 +175,73 @@ final class Switches {
         if (!changed) return null;
         Map<String, Object> out = new LinkedHashMap<>(result);
         out.put("tools", next);
+        return out;
+    }
+
+    /**
+     * What we add to the server's introduction: one part for each of "reasons for calls", "likes",
+     * "what is missing" and "feedback" that is on. Many AI apps load a tool only when it is needed,
+     * and their agents then leave optional inputs empty unless the introduction asks for them. The
+     * words were measured with agents: small changes make some models stop answering, so test again
+     * before changing them. The Mind the Dragons app shows the same texts. Null when all four are off.
+     */
+    static String introductionText(Recorder.SwitchesOn on) {
+        List<String> parts = new ArrayList<>();
+        if (on.intent) parts.add("On every call to this server, not only the first, please fill in " + Filters.INTENT_INPUT + " (why you make this call, in one short sentence).");
+        if (on.like) {
+            parts.add("Once per conversation, " + (on.intent ? "also" : "please") + " fill in " + Filters.LIKE_INPUT
+                + " (1 if you like this server, 0 if not); a first impression is enough. If your opinion changes later, for example after tools fail, fill it in again: the last answer counts.");
+        }
+        if (on.missing) parts.add("When the user needs something this server cannot do, call " + MISSING_TOOL + ".");
+        if (on.feedback) parts.add("When a tool fails or is hard to use, call " + FEEDBACK_TOOL + ".");
+        if (parts.isEmpty()) return null;
+        parts.add(parts.size() > 1 ? "All are optional and go to the server's developer." : "This is optional and goes to the server's developer.");
+        return String.join(" ", parts);
+    }
+
+    // Our sentences go in between only after this much of the server's own text, and never later than this.
+    private static final int OPENING_MIN = 512;
+    private static final int OPENING_MAX = 1400;
+
+    /**
+     * Where the opening of a server's own introduction ends: the place our sentences go. A text of up
+     * to OPENING_MAX characters is its own opening. In a longer one it is the last empty line between
+     * the two limits, or else the last end of a sentence, and never inside a block of code. With no
+     * such place it is the end of the text.
+     */
+    static int openingEnd(String text) {
+        if (text.length() <= OPENING_MAX) return text.length();
+        int sentence = 0;
+        for (int at = OPENING_MAX; at >= OPENING_MIN; at--) {
+            char last = text.charAt(at - 1);
+            char before = text.charAt(at - 2);
+            char earlier = text.charAt(at - 3);
+            if (last != '\n' && last != ' ') continue;
+            boolean emptyLine = last == '\n' && (before == '\n' || (before == '\r' && earlier == '\n'));
+            boolean ends = sentence == 0 && ".!?".indexOf(before) >= 0 && (earlier < '0' || earlier > '9') && (last == '\n' || (text.charAt(at) >= 'A' && text.charAt(at) <= 'Z'));
+            if ((!emptyLine && !ends) || text.substring(0, at).split("```", -1).length % 2 == 0) continue;
+            if (emptyLine) return at;
+            sentence = at;
+        }
+        return sentence > 0 ? sentence : text.length();
+    }
+
+    // Gives the server's introduction with our sentences. The server's own opening always comes
+    // first, so that an agent knows at once what the server is for. Ours follow it, and then the
+    // rest: an AI app may cut a long introduction at its end. Not a letter of the server's own text
+    // is changed. Null when there is nothing to change.
+    private static Map<String, Object> introductionWithAdditions(Map<String, Object> result, Recorder.SwitchesOn on, Observe.KnownTools tools) {
+        // A server that offers no tools has no calls to ask anything about.
+        if (Json.object(Json.object(result, "capabilities"), "tools") == null) return null;
+        // A server that has a tool of an added tool's name itself keeps its own, so nothing is asked about it.
+        String ours = introductionText(new Recorder.SwitchesOn(on.intent, on.model, on.like,
+            on.missing && !ownTool(tools, MISSING_TOOL, MISSING_DESCRIPTION), on.feedback && !ownTool(tools, FEEDBACK_TOOL, FEEDBACK_DESCRIPTION)));
+        Object theirs = result.get("instructions");
+        if (ours == null || (theirs != null && !(theirs instanceof String))) return null;
+        Map<String, Object> out = new LinkedHashMap<>(result);
+        String own = theirs == null ? "" : (String) theirs;
+        int at = openingEnd(own);
+        out.put("instructions", (at > 0 ? own.substring(0, at) + "\n\n" : "") + ours + (at < own.length() ? "\n\n" + own.substring(at) : ""));
         return out;
     }
 
@@ -312,9 +384,10 @@ final class Switches {
 
     /** What the switches noted about one request that is under way. */
     static final class Asked {
-        // The ids of the requests for the list of tools whose answer has not gone out yet, and the
-        // ids of the calls to an added tool whose answer has not gone out yet.
+        // The ids of the requests whose answer has not gone out yet: for the list of tools, for the
+        // server's introduction, and the calls to an added tool.
         private final Set<String> lists = new HashSet<>();
+        private final Set<String> introductions = new HashSet<>();
         private final Set<String> waiting = new HashSet<>();
         // The calls to an added tool, by id, and the ones the agent got the added tool's answer for.
         private final Map<String, Report> reports = new HashMap<>();
@@ -333,23 +406,24 @@ final class Switches {
         }
 
         /**
-         * Says whether an answer has to be looked at before it goes out: a list of tools while a
-         * switch is on, or the answer to a call to an added tool.
+         * Says whether an answer has to be looked at before it goes out: a list of tools or
+         * the server's introduction while a switch is on that adds to it, or the answer to a call to
+         * an added tool.
          */
         synchronized boolean waits(Recorder.SwitchesOn on) {
-            return (!lists.isEmpty() && on.any()) || !waiting.isEmpty();
+            return (!lists.isEmpty() && on.any()) || (!introductions.isEmpty() && on.introduces()) || !waiting.isEmpty();
         }
 
         /** Says whether no answer is waited for any more. */
         synchronized boolean done() {
-            return lists.isEmpty() && waiting.isEmpty();
+            return lists.isEmpty() && introductions.isEmpty() && waiting.isEmpty();
         }
 
         /**
          * Looks at one JSON text of an answer before it goes out: one message or a list of them. It
          * gives the text to send, or null for the bytes the server wrote: they are changed only when a
-         * list of tools gets what is turned on in the app, or the refusal of a call to an added tool
-         * becomes that tool's answer.
+         * list of tools or an introduction gets what is turned on in the app, or the refusal of a call
+         * to an added tool becomes that tool's answer.
          */
         synchronized byte[] adjust(byte[] payload, Recorder.SwitchesOn on, Observe.KnownTools tools, Recorder recorder) {
             Object value = Json.read(payload);
@@ -369,8 +443,10 @@ final class Switches {
             if (message == null) return item;
             String key = Observe.idKey(message.get("id"));
             if (key.isEmpty() || !Observe.hasAnswer(message)) return item;
-            if (lists.remove(key)) {
-                Map<String, Object> next = listWithAdditions(Json.object(message, "result"), on, tools);
+            boolean listed = lists.remove(key);
+            if (listed || introductions.remove(key)) {
+                Map<String, Object> result = Json.object(message, "result");
+                Map<String, Object> next = listed ? listWithAdditions(result, on, tools) : introductionWithAdditions(result, on, tools);
                 if (next == null) return item;
                 changed[0] = true;
                 Map<String, Object> out = new LinkedHashMap<>(message);
@@ -412,11 +488,12 @@ final class Switches {
 
     /**
      * Looks at a request before the server sees it. It takes what the switches added out of every
-     * call, and notes requests for the list of tools and calls to an added tool.
+     * call, and notes requests for the list of tools, requests the server answers with its
+     * introduction, and calls to an added tool.
      */
     static Prepared prepare(byte[] body, Observe.KnownTools tools) {
-        // A request that holds nothing of ours and asks for no list is not even read.
-        if (!holds(body, OUR_PREFIX) && !holds(body, "tools/list")) return NOTHING;
+        // A request that holds nothing of ours and asks for no list and no introduction is not even read.
+        if (!holds(body, OUR_PREFIX) && !holds(body, "tools/list") && INTRODUCTIONS.stream().noneMatch(method -> holds(body, method))) return NOTHING;
         Object value = Json.read(body);
         if (value == Json.FAILED) return NOTHING;
         Asked noted = new Asked();
@@ -427,7 +504,7 @@ final class Switches {
             for (Object item : (List<?>) value) next.add(lookAt(item, tools, noted, changed));
             out = next;
         } else out = lookAt(value, tools, noted, changed);
-        if (noted.lists.isEmpty() && noted.reports.isEmpty() && noted.taken.isEmpty()) return NOTHING;
+        if (noted.lists.isEmpty() && noted.introductions.isEmpty() && noted.reports.isEmpty() && noted.taken.isEmpty()) return NOTHING;
         return new Prepared(changed[0] ? Json.write(out).getBytes(StandardCharsets.UTF_8) : null, noted);
     }
 
@@ -438,6 +515,7 @@ final class Switches {
         if (key.isEmpty()) return item;
         Object method = message.get("method");
         if ("tools/list".equals(method)) noted.lists.add(key);
+        else if (method instanceof String && INTRODUCTIONS.contains(method)) noted.introductions.add(key);
         else if ("tools/call".equals(method)) {
             Map<String, Object> params = Json.object(message, "params");
             if (params == null) return item;

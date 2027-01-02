@@ -1,5 +1,13 @@
 # Changes
 
+## 0.2.0
+
+- The Hatchling knows the address to send to, so `endpoint` can be left out.
+- Records always go out over `https://`: it is added when the address you give has none, and `http://` becomes `https://`. Only a stand-in on the same computer (`localhost`) is still reached over `http://`.
+- An address that cannot be used is mentioned once in the server's log. What you gave is never repeated there.
+- With `allowAppSwitches`, while "Likes", "Reasons for calls", "What is missing" or "Feedback" is on in the app, your server's introduction (`instructions`) also has a short text that asks agents for it, after your own opening lines. Many AI apps load a tool only when they need it, and their agents then left these inputs empty. Your own text is not changed.
+- The question whether an agent likes your server has new words: a first impression is enough, and the last answer counts.
+
 ## 0.1.1
 
 - Letters such as é or ü arrive as your server reads and writes them, on the web and over standard input and output, whatever way of writing letters the request or the computer uses.

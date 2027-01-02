@@ -3,7 +3,8 @@
 // This file knows nothing about the web server the customer uses. The filter hands it the bytes
 // of the request as the server reads them and the bytes of the answer as the server writes them.
 // Everything is passed on at once, and a copy is kept. With the switches allowed, an answer is
-// held back only when it is a list of tools or the answer to a call to an added tool.
+// held back only when it is a list of tools, the server's introduction or the answer to a call
+// to an added tool.
 
 package com.mindthedragons;
 
@@ -310,7 +311,7 @@ final class WebExchange {
     }
 
     // Gives one event of a stream as it goes out: byte for byte as the server wrote it, unless it
-    // is the answer to a request for the list of tools or to a call to an added tool.
+    // is the answer to a request for the list of tools or the introduction, or to a call to an added tool.
     private byte[] adjustEvent(byte[] one) {
         try {
             String text = new String(one, StandardCharsets.UTF_8);
@@ -398,7 +399,8 @@ final class WebExchange {
 
     /**
      * Sends an answer that was held back whole, once the server has finished: as the server wrote
-     * it, unless it holds the answer to a request for the list of tools or to a call to an added tool.
+     * it, unless it holds the answer to a request for the list of tools or the introduction, or to
+     * a call to an added tool.
      */
     void send() throws IOException {
         synchronized (writing) {
@@ -419,7 +421,7 @@ final class WebExchange {
             String type = sink.contentType() == null ? "" : sink.contentType().toLowerCase(Locale.ROOT);
             byte[] text = new String(body, StandardCharsets.UTF_8).trim().getBytes(StandardCharsets.UTF_8);
             if (!type.contains("json") || text.length == 0 || switched == null) return body;
-            // A server that refused the request lists nothing. Only the refusal of a call to an added tool is looked at.
+            // A server that refused the request lists nothing and introduces nothing. Only the refusal of a call to an added tool is looked at.
             Recorder.SwitchesOn on = code == 200 ? core.recorder.listed() : Recorder.SwitchesOn.NONE;
             byte[] next = switched.adjust(text, on, core.tools, core.recorder);
             if (next == null) return body;
